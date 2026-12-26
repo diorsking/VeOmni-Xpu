@@ -1,0 +1,16 @@
+# Text + tool-calling SFT for ds-v4.1-mini-e128t4.
+# The source directory also contains _manifest.json, which VeOmni would mistake
+# for a second data-loader type. List the 16 parquet shards explicitly (comma-
+# separated paths form ONE source) so only the parquet loader is selected.
+# deepseek_v41_openai_sft preserves system tools, assistant tool_calls and tool
+# results; tulu-3-sft-mixture must NOT be used for this corpus.
+sources:
+  - /opt/ml/input/data/data/parquet_nothink/shard-00000-of-00016.parquet,/opt/ml/input/data/data/parquet_nothink/shard-00001-of-00016.parquet,/opt/ml/input/data/data/parquet_nothink/shard-00002-of-00016.parquet,/opt/ml/input/data/data/parquet_nothink/shard-00003-of-00016.parquet,/opt/ml/input/data/data/parquet_nothink/shard-00004-of-00016.parquet,/opt/ml/input/data/data/parquet_nothink/shard-00005-of-00016.parquet,/opt/ml/input/data/data/parquet_nothink/shard-00006-of-00016.parquet,/opt/ml/input/data/data/parquet_nothink/shard-00007-of-00016.parquet,/opt/ml/input/data/data/parquet_nothink/shard-00008-of-00016.parquet,/opt/ml/input/data/data/parquet_nothink/shard-00009-of-00016.parquet,/opt/ml/input/data/data/parquet_nothink/shard-00010-of-00016.parquet,/opt/ml/input/data/data/parquet_nothink/shard-00011-of-00016.parquet,/opt/ml/input/data/data/parquet_nothink/shard-00012-of-00016.parquet,/opt/ml/input/data/data/parquet_nothink/shard-00013-of-00016.parquet,/opt/ml/input/data/data/parquet_nothink/shard-00014-of-00016.parquet,/opt/ml/input/data/data/parquet_nothink/shard-00015-of-00016.parquet
+names:
+  - deepseek_v41_openai_sft
+schedule:
+  - schedule_type: const
+    weights: [1.0]
+level: token
+stopping_strategy: all_exhausted
+upstream_sharded: true

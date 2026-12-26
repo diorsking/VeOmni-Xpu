@@ -1,0 +1,91 @@
+# Per-module BF16 recipe for ds-v4.1-mini-1220 on XPU (48 GPUs, 16k context, CP=2).
+# Text-only SFT: no vision dummy, no EP/Triton MoE path, no FP8/FP4 rounding.
+
+deepseek_v41_vision:
+  model_path: deepseek_v41_vision
+  model_config:
+    out_hidden_size: 3072
+    enable_vision: false
+  ops_implementation:
+    attn_implementation: eager
+  accelerator:
+    ulysses_size: 4
+    cp_size: 1
+    gradient_checkpointing:
+      enable: false
+    fsdp_config:
+      fsdp_mode: fsdp2
+      reshard_after_forward: false
+
+deepseek_v41_text_encoder:
+  model_path: deepseek_v41_text_encoder
+  model_config:
+    dspark_block_size: 0
+  ops_implementation:
+    cross_entropy_loss_implementation: eager
+  accelerator:
+    cp_size: 4
+    ulysses_size: 1
+    skip_sp_gather_between_modules: true
+    extra_parallel_names: []
+    extra_parallel_sizes: []
+    extra_parallel_placement_innermost: []
+    fsdp_config:
+      fsdp_mode: ddp
+      extra_parallel_only: false
+      reshard_after_forward: false
+      mixed_precision:
+        enable: false
+    gradient_checkpointing:
+      enable: false
+
+deepseek_v41_llm:
+  model_path: deepseek_v41_llm
+  broadcast_model_weights_from_rank0: true
+  extra_parallel_stream_load: false
+  model_config:
+    engram_layer_ids: []
+    dspark_block_size: 0
+    dspark_target_layer_ids: []
+    kept_layer_ids: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
+    emit_draft_hiddens: false
+    # Disabled on this 96GB stack: dense_sparse_mqa_target allocates ~48GB per
+    # rank at 4096 tokens/rank (CP=4), which OOMs the packed 16k recipe.
+    dsa_indexer_loss: false
+    weight_quantization: null
+  ops_implementation:
+    moe_implementation: xpu
+    linear_implementation: eager
+    gated_mlp_implementation: eager
+    kv_round_implementation: none
+    mhc_implementation: eager
+    dsa_attention_implementation: eager
+    dsa_indexer_implementation: eager
+    rotary_pos_emb_implementation: eager
+    rms_norm_implementation: eager
+  optimizer:
+    type: adamw
+    lr: 4.0e-5
+    lr_start: 4.0e-7
+    lr_min: 4.0e-6
+    lr_warmup_ratio: 0.10
+    lr_decay_style: cosine
+    lr_decay_ratio: 1.0
+    weight_decay: 0.1
+  accelerator:
+    cp_size: 4
+    ulysses_size: 1
+    skip_sp_gather_between_modules: true
+    # EP=1 avoids the XPU-incompatible Triton EP unpermute path. Routed
+    # experts are still sharded by FSDP across the 24-rank DP group.
+    ep_size: 1
+    gradient_checkpointing:
+      enable: true
+      enable_reentrant: false
+    fsdp_config:
+      fsdp_mode: fsdp2
+      mixed_precision:
+        enable: true
+        param_dtype: bfloat16
+        reduce_dtype: float32
+        cast_forward_inputs: false

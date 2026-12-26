@@ -1,0 +1,95 @@
+# DeepSeek-V4.1-Mini (ds-v4.1-mini-e8d16-20261225) BF16 SFT for the current XPU stack.
+# 24-layer / 128-expert / top-4 BF16 model (37.2B LLM + 0.79B text encoder).
+#
+# Cluster: 2 nodes x 8 GPUs = 16 GPUs, CP=8 (dp=2), GBS=8.
+# dyn_bsz=true packs conversations into 32k-token micro batches; each CP rank
+# still owns 4096 local tokens (same per-rank load as the 16k CP=4 preset).
+
+model:
+  model_path: /opt/ml/input/data/models/ds-v4.1-mini-e8d16-20261225
+  model_config:
+    modules: configs/seed_omni/DeepSeek/deepseek_v41_mini_e8d16_bf16_xpu_32k/modules_train.yaml
+    train_graph: configs/seed_omni/DeepSeek/deepseek_v41_mini_e8d16_bf16_xpu_32k/graph_train.yaml
+  ops_implementation:
+    attn_implementation: eager
+
+  accelerator:
+    init_device: meta
+    cp_size: 8
+    skip_sp_gather_between_modules: true
+    gradient_checkpointing:
+      enable: false
+      enable_reentrant: false
+    fsdp_config:
+      fsdp_mode: fsdp2
+      reshard_after_forward: true
+      reshard_after_backward: true
+      forward_prefetch: true
+      offload: false
+      max_load_broadcast_size: 20.0
+      mixed_precision:
+        enable: true
+        param_dtype: bfloat16
+        reduce_dtype: bfloat16
+    offload_config:
+      enable_activation: false
+      enable_async_activation: true
+      activation_gpu_limit: 0.0
+      activation_offload_modules: []
+      activation_offload_host_cache_limit_gb: 32.0
+
+  optimizer:
+    type: adamw
+    lr: 4.0e-5
+    lr_min: 4.0e-6
+    lr_start: 4.0e-7
+    lr_warmup_ratio: 0.10
+    lr_decay_style: cosine
+    lr_decay_ratio: 1.0
+    weight_decay: 0.1
+    max_grad_norm: 1.0
+    no_decay_params: []
+    no_decay_modules: []
+
+data:
+  data_type: seedomni
+  max_seq_len: 32768
+  train_path: configs/seed_omni/DeepSeek/deepseek_v41_mini_e8d16_bf16_xpu_32k/data_mix_instruct.yaml
+  datasets_type: iterable
+  multisource_datasets_type: veomni_weighted_multisource
+  train_sample: 1000000
+  # Token budget per epoch used by dyn_bsz step computation (~3.6B tokens).
+  train_size: 3600000000
+  dyn_bsz_buffer_size: 64
+  dataloader:
+    type: native
+    num_workers: 4
+    drop_last: true
+    pin_memory: true
+    prefetch_factor: 2
+    persistent_workers: true
+  mm_configs:
+    use_audio_in_video: false
+    fps: 2.0
+    min_frames: 4
+    max_frames: 8
+
+train:
+  seed: 42
+  num_train_epochs: 5
+  global_batch_size: 8
+  micro_batch_size: 1
+  loss_reduction: token_mean
+  dyn_bsz: true
+  dyn_bsz_runtime: worker
+  empty_cache_steps: 0
+
+  checkpoint:
+    output_dir: /opt/ml/input/data/outputs/ds_v4.1_mini_e8d16_mix_instruct_5ep_32k
+    save_steps: 200
+    save_epochs: 0
+    save_hf_weights: false
+  wandb:
+    enable: false
+    project: VeOmni_omni
+    name: ds_v4.1_mini_e8d16_mix_instruct_5ep_32k

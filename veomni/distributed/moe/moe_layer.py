@@ -1,0 +1,258 @@
+# Copyright 2025 Bytedance Ltd. and/or its affiliates
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+from typing import Any, Callable, Optional
+
+import torch
+import torch.distributed as dist
+
+from ..parallel_state import get_parallel_state
+from .comm import all_to_all
+from .moe_utils import generate_weights_idx, permute, sort_chunks_by_idxs, unpermute
+
+
+def preprocess(
+    expert_mask: torch.Tensor,
+    num_experts: int,
+    ep_group: dist.ProcessGroup,
+) -> torch.Tensor:
+    ep_size = ep_group.size()
+    num_local_experts = num_experts // ep_size
+    rank = dist.get_rank(ep_group)
+    # ``token_pre_all2all`` folds top-k slots with ``expert_mask.sum(dim=1)`` and
+    # ``permute`` dispatches one row per non-zero ``(expert, token)`` entry while
+    # ``unpermute`` sums repeated slot weights via ``weights_idx``. Count unique
+    # tokens per expert so duplicate top-k/hash slots do not overstate split sizes.
+    num_local_tokens_per_expert = expert_mask.any(dim=1).sum(dim=1)
+
+    # gather all the number of tokens per expert from all ep ranks
+    # [ep_size, num_experts]
+    num_global_tokens_per_expert = torch.zeros(
+        ep_size,
+        num_local_tokens_per_expert.size(0),
+        dtype=num_local_tokens_per_expert.dtype,
+        device=num_local_tokens_per_expert.device,
+    )
+    dist.all_gather_into_tensor(num_global_tokens_per_expert, num_local_tokens_per_expert, group=ep_group)
+
+    start_idx, end_idx = rank * num_local_experts, (rank + 1) * num_local_experts
+    local_splits_gpu = num_local_tokens_per_expert.reshape(ep_size, num_local_experts).sum(dim=1)
+    num_global_tokens_per_local_expert_gpu = num_global_tokens_per_expert[:, start_idx:end_idx].reshape(
+        ep_size, num_local_experts
+    )
+
+    # Single host transfer for both input_splits and per-rank local expert counts
+    meta_cpu = torch.cat([local_splits_gpu, num_global_tokens_per_local_expert_gpu.reshape(-1)], dim=0).cpu()
+    input_splits = meta_cpu[:ep_size].tolist()
+    num_global_tokens_per_local_expert = meta_cpu[ep_size:].view(ep_size, num_local_experts)
+    output_splits = num_global_tokens_per_local_expert.sum(dim=1).tolist()
+    num_global_sum_tokens_per_local_expert = num_global_tokens_per_local_expert.sum(dim=0)
+
+    return input_splits, output_splits, num_global_tokens_per_local_expert, num_global_sum_tokens_per_local_expert
+
+
+def token_pre_all2all(
+    hidden_states: torch.Tensor,
+    expert_mask: torch.Tensor,
+    num_experts: int,
+    input_splits: torch.Tensor,
+    output_splits: torch.Tensor,
+    num_global_tokens_per_local_expert: torch.Tensor,
+    ep_group: Optional[dist.ProcessGroup] = None,
+) -> torch.Tensor:
+    hidden_dim = hidden_states.size(-1)
+    hidden_states = hidden_states.reshape(-1, hidden_dim)
+    org_hidden_states_shape = hidden_states.shape
+    routing_map = expert_mask.sum(dim=1)
+
+    # ``expert_mask`` is [experts, top_k, tokens], so dim 1 is the routing width.
+    # Passing ``top_k`` validates that the routed entry count stays within
+    # ``[num_tokens, num_tokens * top_k]`` (allowing repeated hash-routing slots)
+    # before entering the EP all-to-all collectives.
+    local_permuted_hidden_states, local_input_permutation_mapping = permute(
+        hidden_states, routing_map, expert_mask.shape[1]
+    )
+
+    global_permuted_hidden_states = all_to_all(ep_group, local_permuted_hidden_states, output_splits, input_splits)
+
+    # group tokens together by expert
+    #
+    # No explicit device sync is needed before this line, and it must not be added: the
+    # ``.tolist()`` calls above (``input_splits``, and ``num_global_tokens_per_local_expert``
+    # below) already force a host round-trip that drains the queued collectives. The
+    # Ascend path this replaced had a ``stream_synchronize()`` because it computed its
+    # per-expert counts from device tensors without leaving the device.
+    num_local_experts = num_experts // ep_group.size()
+    permute_order = torch.arange(num_experts).reshape(-1, num_local_experts).T.ravel().tolist()
+    global_permuted_hidden_states = sort_chunks_by_idxs(
+        global_permuted_hidden_states,
+        num_global_tokens_per_local_expert.ravel(),
+        permute_order,
+    )
+
+    return global_permuted_hidden_states, routing_map, local_input_permutation_mapping, org_hidden_states_shape
+
+
+def expert_parallel_size() -> int:
+    """The ``ep`` axis size, read without assuming the axis is named ``ep``.
+
+    ``ParallelState.ep_enabled`` indexes ``extra_parallel_sizes["ep"]``
+    unconditionally, and ``_init_parallel_state`` builds that dict from
+    ``extra_parallel_names``. A state initialized with, say, ``("ple",)`` has no
+    ``"ep"`` key, so asking whether expert weights are sharded raised
+    ``KeyError: 'ep'`` -- which took out tests that never touch experts, because this
+    check runs on every call. The question here is only "is expert parallelism on?",
+    and a missing axis means no.
+    """
+    sizes = getattr(get_parallel_state(), "extra_parallel_sizes", None) or {}
+    return sizes.get("ep", 1)
+
+
+def cumsum_to_counts(cumsum: torch.Tensor) -> torch.Tensor:
+    """Turn the cumulative expert bounds into per-expert row counts.
+
+    ``dispatch_to_ep_class`` hands its ``ep_class`` a **cumsum**, but several grouped
+    kernels want per-group sizes instead -- ``npu_group_gemm`` pins
+    ``group_list_type=1``, and ``GroupedLayout.from_counts`` says so in its name. This is
+    that conversion, kept in one place so the contract has a single encoding rather than
+    one per kernel.
+    """
+    return cumsum - torch.cat([cumsum.new_zeros(1), cumsum[:-1]])
+
+
+def dispatch_to_ep_class(
+    ep_class: Callable[..., torch.Tensor],
+    num_experts: int,
+    routing_weights: torch.Tensor,
+    selected_experts: torch.Tensor,
+    hidden_states: torch.Tensor,
+    *ep_class_args: Any,
+) -> torch.Tensor:
+    """Shared EP MoE plumbing: ``preprocess`` + ``token_pre_all2all`` + ``ep_class.apply`` + ``tokens_post_all2all``.
+
+    Mirrors the EP branch of every fused MoE forward (``group_gemm_fused_moe_forward``,
+    ``group_gemm_fused_lora_moe_forward``, ``group_gemm_fused_independent_lora_moe_forward``,
+    Quack equivalents): the all-to-all dispatch + cumsum computation + combine
+    pattern is identical regardless of which autograd ``ep_class`` is being
+    called. Extracting it here keeps each call site to a single line and lets
+    the EP plumbing evolve in lock-step across LoRA / non-LoRA paths.
+
+    Args:
+        ep_class: The per-rank expert math, either a caller-owned EP autograd
+            ``Function`` or a plain callable. Typical Functions live in
+            ``veomni.ops.kernels.moe_experts`` or ``moe_experts_lora``; a plain
+            callable is for rows whose grouped matmul is already a ``Function`` of
+            its own, so there is no derivative left to write (the Ascend and DeepGEMM
+            rows). Either way it must accept ``(permute_tokens, cumsum,
+            *ep_class_args)`` in that order and return a ``[T_local, H]``
+            permuted-output tensor.
+
+            Note that ``cumsum`` is a *cumulative* token count. A kernel wanting
+            per-expert counts -- Ascend's ``group_list_type=1``, DeepGEMM's
+            ``GroupedLayout.from_counts`` -- subtracts the running total back out
+            itself; ``MLUGroupGemm`` does it inside its own forward.
+        num_experts: total expert count ``E`` for this MoE layer (global on EP).
+        routing_weights: ``[B*S, topk]`` per-(token, slot) routing weights —
+            applied later by ``tokens_post_all2all`` → ``unpermute``.
+        selected_experts: ``[B*S, topk]`` per-(token, slot) global expert ids.
+        hidden_states: ``[B, S, H]`` (or ``[N, H]``) input activations.
+        *ep_class_args: extra positional args forwarded to ``ep_class.apply``
+            after ``permute_tokens`` and ``cumsum`` — typically the per-rank
+            slice of base weights (and, for LoRA variants, LoRA tensors and
+            scales).
+
+    Returns:
+        ``[B, S, H]`` (or ``[N, H]``) — same shape as ``hidden_states``.
+    """
+    ep_state = get_parallel_state()
+    expert_mask = torch.nn.functional.one_hot(selected_experts, num_classes=num_experts).permute(2, 1, 0)
+    input_splits, output_splits, num_global_tokens_per_local_expert, num_global_sum_tokens_per_local_expert = (
+        preprocess(expert_mask=expert_mask, num_experts=num_experts, ep_group=ep_state.ep_group)
+    )
+    permute_tokens, routing_map, local_input_permutation_mapping, org_hidden_states_shape = token_pre_all2all(
+        hidden_states=hidden_states,
+        expert_mask=expert_mask,
+        num_experts=num_experts,
+        input_splits=input_splits,
+        output_splits=output_splits,
+        num_global_tokens_per_local_expert=num_global_tokens_per_local_expert,
+        ep_group=ep_state.ep_group,
+    )
+    del expert_mask
+    cpu_cumsum = torch.cumsum(num_global_sum_tokens_per_local_expert, dim=0)
+    cumsum = cpu_cumsum.to(permute_tokens.device, non_blocking=True)
+    cumsum._cpu_tolist = cpu_cumsum.tolist()
+
+    # An `autograd.Function` class exposes the entry point as `apply`; anything else is
+    # called directly. Keyed on the attribute rather than `isinstance(..., type)`, so a
+    # class without `apply` reports that instead of being called as a constructor.
+    entry = getattr(ep_class, "apply", None)
+    final_permute_tokens = (
+        entry(permute_tokens, cumsum, *ep_class_args) if entry else ep_class(permute_tokens, cumsum, *ep_class_args)
+    )
+    del permute_tokens
+
+    return tokens_post_all2all(
+        expert_outputs=final_permute_tokens,
+        routing_weights=routing_weights,
+        selected_experts=selected_experts,
+        num_experts=num_experts,
+        input_splits=input_splits,
+        output_splits=output_splits,
+        num_global_tokens_per_local_expert=num_global_tokens_per_local_expert,
+        routing_map=routing_map,
+        local_input_permutation_mapping=local_input_permutation_mapping,
+        org_hidden_states_shape=org_hidden_states_shape,
+        ep_group=ep_state.ep_group,
+    )
+
+
+def tokens_post_all2all(
+    expert_outputs: torch.Tensor,
+    routing_weights: torch.Tensor,
+    selected_experts: torch.Tensor,
+    num_experts: int,
+    input_splits: torch.Tensor,
+    output_splits: torch.Tensor,
+    num_global_tokens_per_local_expert: torch.Tensor,
+    routing_map: torch.Tensor,
+    local_input_permutation_mapping: torch.Tensor,
+    org_hidden_states_shape: torch.Size,
+    ep_group: Optional[dist.ProcessGroup] = None,
+) -> torch.Tensor:
+    # group tokens together by expert
+    num_local_experts = num_experts // ep_group.size()
+    unpermute_order = torch.arange(num_experts).reshape(num_local_experts, -1).T.ravel().tolist()
+    expert_outputs = sort_chunks_by_idxs(
+        expert_outputs,
+        num_global_tokens_per_local_expert.T.ravel(),
+        unpermute_order,
+    )
+
+    unpermute_outputs = all_to_all(ep_group, expert_outputs, input_splits, output_splits)
+
+    # [tokens, experts]
+    weights_idx = generate_weights_idx(routing_weights, selected_experts, num_experts)
+
+    unpermute_outputs = unpermute(
+        unpermute_outputs,
+        weights_idx,
+        org_hidden_states_shape,
+        local_input_permutation_mapping,
+        routing_map,
+        selected_experts.shape[-1],
+    )
+
+    return unpermute_outputs

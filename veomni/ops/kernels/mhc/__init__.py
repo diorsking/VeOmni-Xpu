@@ -1,0 +1,186 @@
+# Copyright 2026 Bytedance Ltd. and/or its affiliates
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Manifold-constrained Hyper-Connection kernels used by DeepSeek-V4 and DeepSeek-V4.1.
+
+Four variants share this package: ``pre`` (supports ``collapse=True`` for V4 and
+``collapse=False`` for V4.1 staggered mHC), ``post``, ``head`` (DeepSeek-V4),
+and ``collapse`` (DeepSeek-V4.1 multi-stream weighted collapse). Eager is the
+modeling math (regular autograd). ``tilelang`` uses TileKernels on SM90+.
+``cann`` is the Ascend CANN fused pre and post, with eager wrappers for
+``head`` and ``collapse`` so one ``mhc_implementation`` name covers all variants.
+"""
+
+from ...platform import NVIDIA_SM90_PLUS, GpuKernelRequirement, NpuKernelRequirement
+from ...registry import register_op
+from .collapse import eager as collapse_eager
+from .collapse import tilelang as collapse_tilelang
+from .head import eager as head_eager
+from .head import tilelang as head_tilelang
+from .post import cann as post_cann
+from .post import eager as post_eager
+from .post import tilelang as post_tilelang
+from .post import xpu as post_xpu
+from .pre import cann as pre_cann
+from .pre import eager as pre_eager
+from .pre import tilelang as pre_tilelang
+from .pre import xpu as pre_xpu
+from .collapse import xpu as collapse_xpu
+
+
+_TILELANG = GpuKernelRequirement(platforms=(NVIDIA_SM90_PLUS,))
+_CANN = NpuKernelRequirement()
+
+register_op(
+    "mhc",
+    "pre",
+    "eager",
+    description="PyTorch DeepSeek-V4/V4.1 mHC pre transform with Sinkhorn normalization and optional collapse",
+    wrapper=pre_eager.wrapper,
+)
+
+register_op(
+    "mhc",
+    "pre",
+    "tilelang",
+    description="TileKernels DeepSeek-V4/V4.1 mHC pre transform with Sinkhorn normalization and optional collapse",
+    wrapper=pre_tilelang.wrapper,
+    requirement=_TILELANG,
+    requires=("tile_kernels",),
+)
+
+register_op(
+    "mhc",
+    "pre",
+    "cann",
+    description="Ascend CANN DeepSeek-V4/V4.1 mHC pre transform with Sinkhorn normalization",
+    wrapper=pre_cann.wrapper,
+    requirement=_CANN,
+    requires=("cann_ops_transformer",),
+)
+
+register_op(
+    "mhc",
+    "pre",
+    "xpu",
+    description="Kunlun P800 okeanos fused DeepSeek-V4/V4.1 mHC pre transform with Sinkhorn normalization",
+    wrapper=pre_xpu.wrapper,
+)
+
+register_op(
+    "mhc",
+    "post",
+    "eager",
+    description="PyTorch DeepSeek-V4 mHC residual post-mix",
+    wrapper=post_eager.wrapper,
+)
+
+register_op(
+    "mhc",
+    "post",
+    "tilelang",
+    post_tilelang.forward,
+    post_tilelang.backward,
+    description="TileKernels DeepSeek-V4 mHC residual post-mix",
+    requirement=_TILELANG,
+    requires=("tile_kernels",),
+)
+
+register_op(
+    "mhc",
+    "post",
+    "cann",
+    description="Ascend CANN DeepSeek-V4 mHC residual post-mix",
+    wrapper=post_cann.wrapper,
+    requirement=_CANN,
+    requires=("cann_ops_transformer",),
+)
+
+register_op(
+    "mhc",
+    "post",
+    "xpu",
+    description="Kunlun P800 okeanos fused DeepSeek-V4 mHC residual post-mix",
+    wrapper=post_xpu.wrapper,
+)
+
+register_op(
+    "mhc",
+    "head",
+    "eager",
+    description="PyTorch DeepSeek-V4 final mHC collapse",
+    wrapper=head_eager.wrapper,
+)
+
+register_op(
+    "mhc",
+    "head",
+    "tilelang",
+    description="TileKernels DeepSeek-V4 final mHC collapse",
+    wrapper=head_tilelang.wrapper,
+    requirement=_TILELANG,
+    requires=("tile_kernels",),
+)
+
+register_op(
+    "mhc",
+    "head",
+    "cann",
+    description="PyTorch DeepSeek-V4 final mHC collapse for CANN builds (no CANN head kernel)",
+    wrapper=head_eager.wrapper,
+    requirement=_CANN,
+)
+
+register_op(
+    "mhc",
+    "head",
+    "xpu",
+    description="PyTorch DeepSeek-V4 final mHC collapse for XPU builds (no okeanos head kernel)",
+    wrapper=head_eager.wrapper,
+)
+
+register_op(
+    "mhc",
+    "collapse",
+    "eager",
+    description="PyTorch DeepSeek-V4.1 mHC multi-stream weighted collapse",
+    wrapper=collapse_eager.wrapper,
+)
+
+register_op(
+    "mhc",
+    "collapse",
+    "tilelang",
+    description="TileKernels DeepSeek-V4.1 mHC multi-stream weighted collapse",
+    wrapper=collapse_tilelang.wrapper,
+    requirement=_TILELANG,
+    requires=("tile_kernels",),
+)
+
+register_op(
+    "mhc",
+    "collapse",
+    "cann",
+    description="PyTorch DeepSeek-V4.1 mHC multi-stream weighted collapse for CANN builds",
+    wrapper=collapse_eager.wrapper,
+    requirement=_CANN,
+)
+
+register_op(
+    "mhc",
+    "collapse",
+    "xpu",
+    description="Kunlun P800 okeanos fused DeepSeek-V4.1 mHC multi-stream weighted collapse",
+    wrapper=collapse_xpu.wrapper,
+)

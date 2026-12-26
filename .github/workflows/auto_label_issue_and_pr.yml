@@ -1,0 +1,153 @@
+name: Auto Label
+
+on:
+  issues:
+    types: [opened, edited]
+  # pull_request_target is required so fork PRs can be labeled with GITHUB_TOKEN.
+  # This workflow never checks out or runs PR code (it only reads PR metadata
+  # via actions/github-script). On public repositories, GitHub's default policy
+  # blocks pull_request_target unless a repository Actions event policy allows
+  # [issues, issue_comment, pull_request_target] for this workflow path.
+  pull_request_target:
+    types: [opened, edited]
+  # Trigger on comments in the main conversation (Issues & PRs).
+  # Do not trigger on pull_request_review_comment: for fork PRs it runs in the
+  # PR head context with a read-only token, stays in action_required for 30 days,
+  # and then emails reviewers with a workflow failure when approval expires.
+  issue_comment:
+    types: [created]
+
+permissions:
+  issues: write        # Required to add labels to Issues
+  pull-requests: write # Required to add labels to PRs
+
+jobs:
+  auto_label:
+    if: github.event.sender.type != 'Bot' && (github.event.action != 'edited' || github.event.changes.title != null)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Analyze content and label
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const payload = context.payload;
+            const eventName = context.eventName;
+
+            // --- 1. Safety Check: Ignore Bot Events ---
+            // Determine if the actor is a bot to prevent infinite loops
+            let isBot = false;
+            if (eventName === 'issue_comment') {
+              if (payload.comment && payload.comment.user && payload.comment.user.type === 'Bot') isBot = true;
+            } else if (payload.sender && payload.sender.type === 'Bot') {
+              // Catch-all for other events if triggered by a bot
+              isBot = true;
+            }
+
+            if (isBot) {
+              console.log('Event triggered by a Bot. Skipping to prevent loops.');
+              return;
+            }
+
+            // --- 2. Determine Text Source & Target Number ---
+            let textToCheck = "";
+            let targetNumber = null;
+
+            console.log(`Event triggered: ${eventName}`);
+
+            if (eventName === 'issue_comment') {
+              // Case A: Comments in the main Issue or PR conversation
+              // We only check the *comment body* to allow "ChatOps" (manual triggering via comment)
+              textToCheck = (payload.comment.body || "").toLowerCase();
+
+              // For 'issue_comment', payload.issue.number handles both Issues and PRs
+              targetNumber = payload.issue.number;
+
+              console.log(`Checking comment on #${targetNumber}`);
+
+            } else if (eventName === 'pull_request_target') {
+              // Case B: PR Opened/Edited
+              // Check Title only (standard practice to avoid noise from long descriptions)
+              const target = payload.pull_request;
+              textToCheck = (target.title || "").toLowerCase();
+              targetNumber = target.number;
+              console.log(`Checking PR title for #${targetNumber}`);
+
+            } else {
+              // Case C: Issue Opened/Edited
+              // `payload.issue` and `payload.action` are read here rather than left
+              // to an enclosing scope: this block has none of its own, so an
+              // undeclared name throws a ReferenceError and fails the whole job
+              // on every issue open/edit.
+              const target = payload.issue;
+              const action = payload.action;
+              targetNumber = target.number;
+              if (action === 'opened') {
+                // Check Title + Body if issue newly opened
+                textToCheck = ((target.title || "") + " " + (target.body || "")).toLowerCase();
+                console.log(`Issue Opened: Checking Title + Body for #${targetNumber}`);
+              } else {
+                // Check Title only if issue edited
+                textToCheck = (target.title || "").toLowerCase();
+                console.log(`Issue Edited: Checking Title ONLY for #${targetNumber}`);
+              }
+            }
+
+            // --- 3. Define Rules ---
+            // Format: [Label, [Keywords]]
+            const rules = [
+              ['bug', ['bug', 'error', 'fail', 'crash', '/bug']],
+              ['enhancement', ['feature', 'idea', 'request', '/enhancement']],
+              ['misc', ['misc', 'other', 'chore', '/misc']],
+              ['fix', ['fix', 'hotfix', 'bugfix', '/fix']],
+              ['question', ['question', 'help', 'how to', '/question']],
+              ['wip', ['wip', 'work in progress', 'todo', '/wip']],
+              ['ascend', ['ascend', 'npu', 'huawei', '/ascend']],
+              ['ckpt', ['ckpt', 'checkpoint', '/ckpt']],
+              ['ci', ['ci', 'test', 'tests', 'github actions', '/ci']],
+              ['doc', ['doc', 'documentation', 'readme', 'docs', '/doc']],
+              ['example', ['example', 'demo', 'tutorial', '/example']],
+              ['hf_v5', ['hf_v5', 'transformers v5', '/hf_v5']],
+              ['roadmap', ['roadmap', 'plan', '/roadmap']],
+              ['docker', ['docker', 'image', '/docker']]
+            ];
+
+            const labelsToAdd = new Set(); // Use Set to prevent duplicate labels
+
+            // --- 4. Match Keywords ---
+            const isCommentEvent = eventName === 'issue_comment';
+            function escapeRegExp(string) {
+              return string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            }
+            for (const [label, keywords] of rules) {
+              let keywordsToMatch = keywords;
+              // if comment event, only match keywords start with /
+              if (isCommentEvent) {
+                keywordsToMatch = keywords.filter(k => k.startsWith('/'));
+              }
+              // use regex to match keywords
+              const matched = keywordsToMatch.some(word => {
+                const escapedWord = escapeRegExp(word);
+                // (^|[^a-zA-Z0-9_]): start with a non-word character or the beginning of the string
+                // (?=[^a-zA-Z0-9_]|$): followed by a non-word character or the end of the string
+                const regex = new RegExp(`(^|[^a-zA-Z0-9_])${escapedWord}(?=[^a-zA-Z0-9_]|$)`, 'i');
+                return regex.test(textToCheck);
+              });
+              if (matched) {
+                labelsToAdd.add(label);
+              }
+            }
+
+            // --- 5. Execute Labeling ---
+            if (labelsToAdd.size > 0) {
+              const labelArray = Array.from(labelsToAdd);
+              console.log(`Adding labels: ${labelArray.join(', ')}`);
+
+              await github.rest.issues.addLabels({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: targetNumber,
+                labels: labelArray
+              });
+            } else {
+              console.log('No matching keywords found in this event.');
+            }

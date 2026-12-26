@@ -1,0 +1,101 @@
+# Per-module BF16 recipe for ds-v4.1-mini-e128t4 on 96 GPUs (12 nodes x 8, 256k context, CP=16).
+# Only three modules: there are no Engram tables and no DSpark/MTP stages in
+# this checkpoint (engram_layer_ids=[], num_nextn_predict_layers=0).
+
+deepseek_v41_vision:
+  model_path: deepseek_v41_vision
+  model_config:
+    # Mini's aligner outputs the 3072-wide backbone hidden states (Flash: 5120).
+    out_hidden_size: 3072
+  ops_implementation:
+    attn_implementation: flash_attention_2
+  accelerator:
+    ulysses_size: 16
+    cp_size: 1
+    gradient_checkpointing:
+      enable: false
+    fsdp_config:
+      fsdp_mode: fsdp2
+      reshard_after_forward: false
+
+deepseek_v41_text_encoder:
+  model_path: deepseek_v41_text_encoder
+  model_config:
+    dspark_block_size: 0
+  ops_implementation:
+    cross_entropy_loss_implementation: liger_kernel
+  accelerator:
+    cp_size: 16
+    ulysses_size: 1
+    skip_sp_gather_between_modules: true
+    extra_parallel_names: ["emb"]
+    extra_parallel_sizes: [96]
+    extra_parallel_placement_innermost: [false]
+    fsdp_config:
+      fsdp_mode: fsdp2
+      extra_parallel_only: true
+      reshard_after_forward: false
+      mixed_precision:
+        enable: false
+    gradient_checkpointing:
+      enable: false
+
+deepseek_v41_llm:
+  model_path: deepseek_v41_llm
+  broadcast_model_weights_from_rank0: false
+  extra_parallel_stream_load: true
+  model_config:
+    # No Engram and no MTP: keep these explicit so an unpatched config.json
+    # cannot enable draft-hidden emission or out-of-range draft layer ids.
+    engram_layer_ids: []
+    dspark_block_size: 0
+    dspark_target_layer_ids: []
+    emit_draft_hiddens: false
+    # The indexer has no other gradient path, so keep its auxiliary KL on.
+    dsa_indexer_loss: true
+    weight_quantization: null
+  ops_implementation:
+    # BF16 ops (the DeepGEMM/FP8 recipe does not fit plain bf16 weights).
+    moe_implementation: fused_triton
+    linear_implementation: eager
+    gated_mlp_implementation: liger_kernel
+    kv_round_implementation: none
+    mhc_implementation: tilelang
+    dsa_attention_implementation: tilelang
+    dsa_indexer_implementation: tilelang
+    rotary_pos_emb_implementation: triton
+    rms_norm_implementation: liger_kernel
+  optimizer:
+    type: muon
+    lr: 4.0e-5
+    lr_start: 4.0e-7
+    lr_min: 4.0e-6
+    lr_warmup_ratio: 0.10
+    lr_decay_style: cosine
+    lr_decay_ratio: 1.0
+    weight_decay: 0.1
+    muon_lr: 4.0e-5
+    muon_momentum: 0.95
+    muon_nesterov: true
+    muon_weight_decay: 0.1
+    muon_expert_zero_comm: true
+    muon_ns_implementation: std
+    muon_head_group_size: 1
+    muon_head_split_modules:
+      - self_attn.wq_b
+      - indexer.wq_b
+  accelerator:
+    cp_size: 16
+    ulysses_size: 1
+    skip_sp_gather_between_modules: true
+    ep_size: 32
+    gradient_checkpointing:
+      enable: true
+      enable_reentrant: false
+    fsdp_config:
+      fsdp_mode: fsdp2
+      mixed_precision:
+        enable: true
+        param_dtype: bfloat16
+        reduce_dtype: float32
+        cast_forward_inputs: false

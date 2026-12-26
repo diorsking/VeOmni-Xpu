@@ -1,0 +1,47 @@
+# Copyright 2026 Bytedance Ltd. and/or its affiliates
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""DeepSeek-V4 modeling that calls local VeomniOp handles."""
+
+from veomni.models.registry import MODEL_CONFIG_REGISTRY, MODELING_REGISTRY
+
+from .configuration_deepseek_v4 import DeepseekV4Config
+
+
+@MODEL_CONFIG_REGISTRY.register("deepseek_v4")
+def register_deepseek_v4_config():
+    return DeepseekV4Config
+
+
+@MODELING_REGISTRY.register("deepseek_v4")
+def register_deepseek_v4_modeling(architecture: str):
+    from .checkpoint_tensor_converter import (
+        create_deepseek_v4_checkpoint_tensor_converter,
+    )
+    from .modeling_deepseek_v4 import DeepseekV4ForCausalLM, DeepseekV4Model
+
+    DeepseekV4ForCausalLM._create_checkpoint_tensor_converter = staticmethod(
+        create_deepseek_v4_checkpoint_tensor_converter
+    )
+    DeepseekV4Model._create_checkpoint_tensor_converter = staticmethod(create_deepseek_v4_checkpoint_tensor_converter)
+
+    if "ForCausalLM" in architecture:
+        return DeepseekV4ForCausalLM
+    elif "Model" in architecture:
+        return DeepseekV4Model
+    else:
+        return DeepseekV4ForCausalLM
+
+
+__all__ = ["DeepseekV4Config"]

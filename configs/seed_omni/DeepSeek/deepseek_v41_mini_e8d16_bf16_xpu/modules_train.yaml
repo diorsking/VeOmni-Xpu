@@ -1,0 +1,87 @@
+# Per-module BF16 recipe for ds-v4.1-mini-e8d16 on XPU (16 GPUs, 16k context, CP=4).
+# Text-only SFT: no vision dummy, no EP/Triton MoE path, no FP8/FP4 rounding.
+
+deepseek_v41_vision:
+  model_path: deepseek_v41_vision
+  model_config:
+    out_hidden_size: 3072
+    enable_vision: false
+  ops_implementation:
+    attn_implementation: eager
+  accelerator:
+    ulysses_size: 4
+    cp_size: 1
+    gradient_checkpointing:
+      enable: false
+    fsdp_config:
+      fsdp_mode: fsdp2
+      reshard_after_forward: false
+
+deepseek_v41_text_encoder:
+  model_path: deepseek_v41_text_encoder
+  model_config:
+    dspark_block_size: 0
+  ops_implementation:
+    cross_entropy_loss_implementation: xte
+  accelerator:
+    cp_size: 4
+    ulysses_size: 1
+    skip_sp_gather_between_modules: true
+    extra_parallel_names: []
+    extra_parallel_sizes: []
+    extra_parallel_placement_innermost: []
+    fsdp_config:
+      fsdp_mode: ddp
+      extra_parallel_only: false
+      reshard_after_forward: false
+      mixed_precision:
+        enable: false
+    gradient_checkpointing:
+      enable: false
+
+deepseek_v41_llm:
+  model_path: deepseek_v41_llm
+  broadcast_model_weights_from_rank0: true
+  extra_parallel_stream_load: false
+  model_config:
+    engram_layer_ids: []
+    dspark_block_size: 0
+    dspark_target_layer_ids: []
+    kept_layer_ids: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
+    emit_draft_hiddens: false
+    dsa_indexer_loss: false
+    weight_quantization: null
+  ops_implementation:
+    moe_implementation: xpu_te
+    linear_implementation: eager
+    gated_mlp_implementation: eager
+    kv_round_implementation: none
+    mhc_implementation: xpu
+    dsa_attention_implementation: xpu
+    dsa_indexer_implementation: xpu
+    rotary_pos_emb_implementation: eager
+    rms_norm_implementation: xte
+  optimizer:
+    type: adamw
+    lr: 4.0e-5
+    lr_start: 4.0e-7
+    lr_min: 4.0e-6
+    lr_warmup_ratio: 0.10
+    lr_decay_style: cosine
+    lr_decay_ratio: 1.0
+    weight_decay: 0.1
+  accelerator:
+    cp_size: 4
+    ulysses_size: 1
+    skip_sp_gather_between_modules: true
+    ep_size: 1
+    gradient_checkpointing:
+      enable: true
+      enable_reentrant: false
+    fsdp_config:
+      fsdp_mode: fsdp2
+      mixed_precision:
+        enable: true
+        param_dtype: bfloat16
+        reduce_dtype: bfloat16
+        cast_forward_inputs: false

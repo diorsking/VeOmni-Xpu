@@ -1,0 +1,12 @@
+# mix-instruct-v1.0: 9,157,895 OpenAI-message rows in 32 parquet shards.
+# Comma-separated paths form ONE source so only the parquet loader is used.
+sources:
+  - /opt/ml/input/data/data/mix-instruct-v1.0/train-000.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-001.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-002.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-003.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-004.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-005.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-006.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-007.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-008.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-009.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-010.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-011.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-012.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-013.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-014.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-015.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-016.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-017.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-018.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-019.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-020.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-021.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-022.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-023.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-024.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-025.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-026.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-027.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-028.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-029.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-030.parquet,/opt/ml/input/data/data/mix-instruct-v1.0/train-031.parquet
+names:
+  - deepseek_v41_openai_sft
+schedule:
+  - schedule_type: const
+    weights: [1.0]
+level: token
+stopping_strategy: all_exhausted
+upstream_sharded: true
